@@ -38,6 +38,7 @@ def test_mcp_initialize_list_and_meaningful_call(tmp_path: Path) -> None:
                     "llmw_init", "llmw_status", "llmw_search", "llmw_read", "llmw_write",
                     "llmw_edit", "llmw_patch", "llmw_archive", "llmw_related", "llmw_links",
                     "llmw_backlinks", "llmw_lint", "llmw_health", "llmw_ingest", "llmw_graph",
+                    "llmw_review_list", "llmw_review_resolve",
                 }
                 result = await session.call_tool("llmw_init", {"path": str(tmp_path)})
                 assert not result.isError

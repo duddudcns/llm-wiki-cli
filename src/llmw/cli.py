@@ -89,7 +89,7 @@ def _notice(message: str) -> None:
     """Writer notices go to stderr: stdout is the machine-readable half
     of every command here, and `read --full` in particular is snapshotted
     verbatim before a series of `llmw edit --old` calls."""
-    err_console.print(f"note: {message}", style="dim")
+    err_console.print(f"note: {message}", style="dim", markup=False)
 
 
 def _warn(message: object) -> None:
@@ -219,7 +219,7 @@ def status(
     report = build_status(paths)
 
     if json:
-        _print_json(report.as_dict())
+        _print_json({**report.as_dict(), "open_claim_reviews": _open_review_count(paths)})
         return
 
     console.print(f"wiki pages:     {report.wiki_page_count}")
@@ -232,6 +232,9 @@ def status(
     console.print(f"orphan pages:   {report.orphan_pages_count}")
     console.print(f"dirty pages:    {report.dirty_pages_count}")
     console.print(f"last indexed:   {report.last_indexed}")
+    open_reviews = _open_review_count(paths)
+    if open_reviews:
+        console.print(f"claim reviews:  {open_reviews} open (`llmw review`)", markup=False)
 
 
 def _report_sync(label: str, stats, json: bool) -> None:
@@ -508,6 +511,16 @@ def backlinks(
         console.print(f"{item['source']}  ({item['title']})")
 
 
+def _open_review_count(paths) -> int:
+    """Advisory count for lint/status; never fails the command."""
+    try:
+        from llmw.claims import open_findings
+
+        return len(open_findings(paths))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 @app.command()
 def lint(
     brief: bool = typer.Option(False, "--brief"),
@@ -523,14 +536,19 @@ def lint(
         raise typer.Exit(code=1) from exc
 
     if json:
-        _print_json(report.as_dict())
+        _print_json({**report.as_dict(), "open_claim_reviews": _open_review_count(paths)})
         raise typer.Exit(code=0 if report.is_clean() else 1)
 
     counts = report.counts()
+    open_reviews = _open_review_count(paths)
     if brief:
         for name, count in counts.items():
             console.print(f"{name}: {count}")
+        console.print(f"open_claim_reviews (advisory): {open_reviews}")
         raise typer.Exit(code=0 if report.is_clean() else 1)
+
+    if open_reviews:
+        console.print(f"open_claim_reviews (advisory) ({open_reviews}): `llmw review`", markup=False)
 
     for name, count in counts.items():
         if count == 0:
@@ -785,6 +803,76 @@ def ingest(source: str = typer.Argument(..., help="Path under raw/ to register."
         _err(exc)
         raise typer.Exit(code=1) from exc
     console.print(f"ingested -> {paths.rel(dest)}")
+
+
+review_app = typer.Typer(
+    help="Claim review: lines a write may have made stale or duplicated.",
+    invoke_without_command=True,
+)
+app.add_typer(review_app, name="review")
+
+
+@review_app.callback()
+def review_list(
+    ctx: typer.Context,
+    json: bool = typer.Option(False, "--json"),
+) -> None:
+    """List open findings (closing any whose line is already gone)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    from dataclasses import asdict
+
+    from llmw.claims import open_findings
+
+    paths = _require_paths()
+    findings = open_findings(paths)
+    if json:
+        _print_json([asdict(f) for f in findings])
+        return
+    if not findings:
+        console.print("No open claim reviews.")
+        return
+    for f in findings:
+        console.print(
+            f"[{f.id[:8]}] {f.kind} {f.target}:{f.target_lineno} | {f.target_text}",
+            markup=False,
+            soft_wrap=True,
+        )
+    console.print(
+        "Fix the line (closes itself), or "
+        "`llmw review resolve <id> --action superseded|kept --note ...`.",
+        markup=False,
+    )
+
+
+@review_app.command("resolve")
+def review_resolve(
+    finding_ids: list[str] = typer.Argument(..., help="One or more finding ids."),
+    action: str = typer.Option(..., "--action", help="fixed | superseded | kept"),
+    note: Optional[str] = typer.Option(None, "--note", help="Required for kept."),
+) -> None:
+    """Close findings. Code checks the evidence for each: fixed = the line
+    is gone; superseded = a link to the new page and a marker near the line;
+    kept = a reason in --note, one id per call (one reason stretched over
+    several lines is how a real conflict gets waved through). fixed and
+    superseded accept several ids, since each is checked on its own."""
+    from llmw.claims import ResolveError, resolve
+
+    if action == "kept" and len(finding_ids) > 1:
+        _err("kept takes one id per call, each with its own --note")
+        raise typer.Exit(code=1)
+    paths = _require_paths()
+    failed = False
+    for finding_id in finding_ids:
+        try:
+            finding = resolve(paths, finding_id, action, note)
+        except ResolveError as exc:
+            _err(f"{finding_id}: {exc}")
+            failed = True
+            continue
+        console.print(f"{finding.id} {finding.status}", markup=False)
+    if failed:
+        raise typer.Exit(code=1)
 
 
 hook_app = typer.Typer(help="Internal hook entry points wired into plugin/hooks/hooks.json.")

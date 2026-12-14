@@ -55,6 +55,14 @@ output; pass `--full` for more detail.
   remove the original, and log the change. `--tombstone` (or the project
   setting `archive_tombstone = true`) leaves a redirect stub instead.
   Archived pages and redirect stubs cannot be archived again.
+- `llmw review [--json]` — open claim-review findings: lines a write may have made stale
+  (`conflict`: linked page, shared tags, fact token + shared words) or duplicated
+  (`duplicate`: same project, two or more shared version/size/id tokens). Findings
+  whose line is gone close themselves. `llmw review resolve <id>... --action
+  fixed|superseded|kept [--note ...]` (fixed/superseded take several ids; kept takes one, with its own note) checks the evidence: fixed = the line is gone;
+  superseded = a link to the new page and a marker within 3 lines; kept = a note.
+  Tune in `.llmw/config.toml` `[review]` (`enabled`, `min_shared_tags`,
+  `token_patterns`, `supersede_markers`, `max_lines`, ...).
 - `llmw lint [--brief] [--json]` — broken links, orphans, duplicate
   titles/aliases, missing/invalid frontmatter, missing summary/type,
   isolated pages, dangling raw references, active pages linking into

@@ -408,6 +408,7 @@ def _evaluate_wiki_mcp_pretooluse(payload: dict, tool_name: str) -> None:
         write_session_state(paths, session_id, searched=True)
     else:
         write_session_state(paths, session_id, dirty=False, touched=[])
+        note_mcp_write(paths, session_id)
     return None
 
 
@@ -433,10 +434,20 @@ def evaluate_sessionstart(cwd: str) -> str | None:
     else:
         pages_note = f"{status.wiki_page_count} pages indexed"
 
-    return (
+    text = (
         f"llmw wiki: {wiki_rel}/ ({pages_note}). Search with `llmw search`; "
         "change wiki only through `llmw write`/`edit`/`patch`/`archive`."
     )
+    try:
+        from llmw.claims import open_findings
+
+        # Counted without re-reading pages: SessionStart must stay fast.
+        pending = len(open_findings(paths, autoclose=False))
+    except Exception:  # noqa: BLE001
+        pending = 0
+    if pending:
+        text += f" Claim reviews open: {pending} (`llmw review`)."
+    return text
 
 
 _PROMPT_REMINDER = (
@@ -556,13 +567,15 @@ def evaluate_stop(payload: dict) -> dict | None:
         return None
 
     paths = ProjectPaths.for_project_root(root)
+    review = _claim_review_reason(paths, payload.get("session_id"))
+    review_block = {"decision": "block", "reason": review} if review else None
     config = _load_project_config(paths)
     if config.hooks_update_gate == "off":
-        return None
+        return review_block
 
     state = read_session_state(paths, payload.get("session_id"))
     if not state.get("dirty"):
-        return None
+        return review_block
 
     # Fires once per "source changed" episode, not on every turn until the
     # wiki is touched: a turn that legitimately needs no wiki update would
@@ -570,7 +583,54 @@ def evaluate_stop(payload: dict) -> dict | None:
     # with nothing left for the agent to act on. New source edits set the
     # flag again and earn a fresh reminder.
     write_session_state(paths, payload.get("session_id"), dirty=False, touched=[])
-    return {
-        "decision": "block",
-        "reason": _update_gate_reason(paths, state.get("touched")),
-    }
+    reason = _update_gate_reason(paths, state.get("touched"))
+    if review:
+        reason = f"{review}\n\n{reason}"
+    return {"decision": "block", "reason": reason}
+
+
+def _claim_review_reason(paths: ProjectPaths, session_id: str | None) -> str | None:
+    """Open claim-review findings this session created, each blocking the
+    stop once. A single wiki write clears `dirty`, which is exactly how a
+    stale linked page slipped through before; this check does not depend on
+    it. Ids already shown are remembered so the same list never blocks
+    twice — after that they live in `llmw review` and `lint`."""
+    if not session_id:
+        return None
+    try:
+        from llmw.claims import format_findings, load_review_config, open_findings
+
+        state = read_session_state(paths, session_id)
+        findings = open_findings(paths, session=session_id, since=state.get("review_since"))
+        shown = set(state.get("review_blocked") or [])
+        new = [f for f in findings if f.id not in shown]
+        if not new:
+            return None
+        ids = sorted(shown | {f.id for f in findings})
+        saved = write_session_state(paths, session_id, review_blocked=ids)
+        # Block only once the "already shown" record is on disk. If it could
+        # not be saved, the next Stop would see the same ids as new and block
+        # again, every turn: fail open instead.
+        if not set(ids) <= set(saved.get("review_blocked") or []):
+            return None
+        if read_session_state(paths, session_id).get("review_blocked") != saved.get("review_blocked"):
+            return None
+        return "\n".join(format_findings(new, load_review_config(paths).max_lines))
+    except Exception:  # noqa: BLE001 - a hook must never crash a turn
+        return None
+
+
+def note_mcp_write(paths: ProjectPaths, session_id: str | None) -> None:
+    """Remember when this session first wrote through the MCP tools. The MCP
+    server process has no session id of its own, so its findings carry none;
+    the Stop hook attributes those created after this moment to the session."""
+    if not session_id:
+        return
+    import datetime
+
+    state = read_session_state(paths, session_id)
+    if not state.get("review_since"):
+        write_session_state(
+            paths, session_id,
+            review_since=datetime.datetime.now().isoformat(timespec="seconds"),
+        )

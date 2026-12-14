@@ -44,7 +44,8 @@ def llmw_init(path: str = ".", layout: str = "classic") -> dict[str, Any]:
 @mcp.tool()
 def llmw_status(root: str | None = None) -> dict[str, Any]:
     """Return wiki/index health and page counts for a project."""
-    return build_status(_paths(root)).as_dict()
+    paths = _paths(root)
+    return {**build_status(paths).as_dict(), "open_claim_reviews": _open_reviews(paths)}
 
 
 @mcp.tool()
@@ -129,6 +130,44 @@ def llmw_patch(path: str, diff: str, reason: str, root: str | None = None) -> di
 
 
 @mcp.tool()
+def llmw_review_list(root: str | None = None) -> dict[str, Any]:
+    """Open claim-review findings: lines that a recent write may have made
+    stale (conflict) or that repeat its facts (duplicate). Findings whose
+    line is already gone are closed on the way."""
+    from dataclasses import asdict
+
+    from llmw.claims import open_findings
+
+    return {"findings": [asdict(f) for f in open_findings(_paths(root))]}
+
+
+@mcp.tool()
+def llmw_review_resolve(
+    finding_ids: list[str], action: str, note: str | None = None, root: str | None = None
+) -> dict[str, Any]:
+    """Close findings; the evidence is checked for each. action=fixed: the
+    flagged line must be gone. superseded: a link to the new page and a
+    marker near the line. kept: note gives the reason, one id per call (a
+    single reason stretched over several lines is how a real conflict gets
+    waved through). fixed and superseded accept several ids."""
+    from llmw.claims import ResolveError, resolve
+
+    if not finding_ids:
+        return {"results": [], "error": "give at least one finding id"}
+    if action == "kept" and len(finding_ids) > 1:
+        return {"results": [], "error": "kept takes one id per call, each with its own note"}
+    paths = _paths(root)
+    results = []
+    for finding_id in finding_ids:
+        try:
+            finding = resolve(paths, finding_id, action, note)
+            results.append({"id": finding.id, "resolved": True, "status": finding.status})
+        except ResolveError as exc:
+            results.append({"id": finding_id, "resolved": False, "error": str(exc)})
+    return {"results": results}
+
+
+@mcp.tool()
 def llmw_archive(
     path: str,
     reason: str,
@@ -205,10 +244,21 @@ def llmw_lint(root: str | None = None) -> dict[str, Any]:
     """Report broken links, orphans, duplicate titles/aliases, missing
     frontmatter, and other deterministic wiki issues. Never auto-fixes —
     fix findings via llmw_edit/llmw_patch/llmw_write/llmw_archive."""
-    report = run_lint(_paths(root))
+    paths = _paths(root)
+    report = run_lint(paths)
     result = report.as_dict()
     result["clean"] = report.is_clean()
+    result["open_claim_reviews"] = _open_reviews(paths)
     return result
+
+
+def _open_reviews(paths) -> int:
+    try:
+        from llmw.claims import open_findings
+
+        return len(open_findings(paths))
+    except Exception:  # noqa: BLE001 - advisory count only
+        return 0
 
 
 @mcp.tool()

@@ -166,6 +166,28 @@ def _backup(paths: ProjectPaths, fs_path: Path) -> Path:
     return backup_path
 
 
+def _review_after_write(
+    paths: ProjectPaths, rel: str, before: str, after: str, on_notice: Notice | None
+) -> None:
+    """Claim review runs after the page is written and indexed. It is
+    advisory: any failure in it must leave the write standing."""
+    try:
+        from llmw.claims import autoclose_for, check_write, format_findings, load_review_config
+
+        autoclose_for(paths, rel)
+        result = check_write(paths, rel, before, after)
+        if on_notice is None:
+            return
+        if result.error:
+            on_notice(f"claim review skipped ({result.error}); run `llmw review` later")
+        for line in format_findings(result.findings, load_review_config(paths).max_lines):
+            on_notice(line)
+    except Exception as exc:  # noqa: BLE001 - review must never fail a write
+        # Say so: "no findings" and "review did not run" must not look alike.
+        if on_notice is not None:
+            on_notice(f"claim review skipped ({type(exc).__name__}); run `llmw review` later")
+
+
 def write_page(
     paths: ProjectPaths,
     rel_path: str,
@@ -279,6 +301,7 @@ def write_page(
             )
 
         index_changed(paths)
+        _review_after_write(paths, paths.rel(fs_path), replaced_bytes or "", content, on_notice)
 
     return fs_path
 
@@ -323,6 +346,7 @@ def edit_page(
         _notice_unbumped_updated(paths.rel(fs_path), original, new_content, on_notice)
         _notice_incomplete_frontmatter(paths, paths.rel(fs_path), new_content, on_notice)
         index_changed(paths)
+        _review_after_write(paths, paths.rel(fs_path), original, new_content, on_notice)
 
     return fs_path
 
@@ -353,5 +377,6 @@ def patch_page(
         _notice_unbumped_updated(paths.rel(fs_path), original, new_content, on_notice)
         _notice_incomplete_frontmatter(paths, paths.rel(fs_path), new_content, on_notice)
         index_changed(paths)
+        _review_after_write(paths, paths.rel(fs_path), original, new_content, on_notice)
 
     return fs_path

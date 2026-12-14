@@ -34,7 +34,7 @@ from pathlib import Path
 
 from llmw.hook import WIKI_MCP_MUTATE_TOOLS as _MUTATE_TOOLS
 from llmw.hook import WIKI_MCP_SEARCH_TOOL as _SEARCH_TOOL
-from llmw.hook import permission_output
+from llmw.hook import _claim_review_reason, note_mcp_write, permission_output
 from llmw.hook_state import read_session_state, write_session_state
 from llmw.paths import ProjectNotFoundError, ProjectPaths, find_project_root
 
@@ -82,6 +82,7 @@ def evaluate_codex_pretooluse(payload: dict) -> dict | None:
         return None
     if tool_name in _MUTATE_TOOLS:
         write_session_state(paths, session_id, dirty=False, touched=[])
+        note_mcp_write(paths, session_id)
         return None
 
     # tool_name == "apply_patch": a real source-file edit.
@@ -105,15 +106,20 @@ def evaluate_codex_stop(payload: dict) -> dict | None:
         return None
 
     paths = ProjectPaths.for_project_root(root)
+    # Same claim-review check as the Claude Code Stop hook: one block per new
+    # finding id, independent of `dirty`, which every wiki write clears.
+    review = _claim_review_reason(paths, payload.get("session_id"))
+    review_block = {"decision": "block", "reason": review} if review else None
     config = _load_project_config(paths)
     if config.hooks_update_gate == "off":
-        return None
+        return review_block
 
     state = read_session_state(paths, payload.get("session_id"))
     if not state.get("dirty"):
-        return None
+        return review_block
 
     # Once per "source changed" episode, not every turn until the wiki is
     # touched — same reasoning as [[hook.py]]'s `evaluate_stop`.
     write_session_state(paths, payload.get("session_id"), dirty=False, touched=[])
-    return {"decision": "block", "reason": _UPDATE_GATE_MESSAGE}
+    reason = f"{review}\n\n{_UPDATE_GATE_MESSAGE}" if review else _UPDATE_GATE_MESSAGE
+    return {"decision": "block", "reason": reason}
